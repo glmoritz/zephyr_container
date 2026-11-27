@@ -13,10 +13,12 @@
 #   had vendored the same two USP submodule commits as lorawan_lrfhss; that repo
 #   is now archival. All four app histories are preserved inside labsc_lora.
 # labsc_filament_oven is the oven controller (remote: glmoritz/labsc_filament_oven).
+# peristaltic_pump is the condensate pump (remote: glmoritz/peristaltic_pump).
 # openocd-esp32 and Zephyr_ESP32S3-N16R8 are vendored upstream clones.
 # See backup/workspace-fossil-pre-split-2026-05-19.bundle for pre-split history.
 /workspace/projects/hello_eink/
 /workspace/projects/labsc_lora/
 /workspace/projects/labsc_filament_oven/
+/workspace/projects/peristaltic_pump/
 /workspace/openocd-esp32/
 /workspace/apps/Zephyr_ESP32S3-N16R8/
