@@ -22,3 +22,7 @@
 /workspace/projects/peristaltic_pump/
 /workspace/openocd-esp32/
 /workspace/apps/Zephyr_ESP32S3-N16R8/
+
+# Optional local copy of the Zephyr SDK release files (see Dockerfile.moritz).
+/sdk-cache/*
+!/sdk-cache/.gitkeep

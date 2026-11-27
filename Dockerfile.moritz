@@ -17,7 +17,6 @@ ARG VS_CODE_EXT_CPPTOOLS_VERSION=1.28.3
 ARG VS_CODE_EXT_HEX_EDITOR_VERSION=1.11.1
 ARG VS_CODE_EXT_CMAKETOOLS_VERSION=1.21.36
 ARG VS_CODE_EXT_NRF_DEVICETREE_VERSION=2025.8.140
-ARG TOOLCHAIN_LIST="-t gnuarmemb -t xtensa-espressif_esp32_zephyr-elf -t xtensa-espressif_esp32s2_zephyr-elf -t xtensa-espressif_esp32s3_zephyr-elf"
 ARG WGET_ARGS="-q --show-progress --progress=bar:force:noscroll"
 ARG VIRTUAL_ENV=/opt/venv
 
@@ -38,7 +37,6 @@ ARG VS_CODE_EXT_CPPTOOLS_VERSION
 ARG VS_CODE_EXT_HEX_EDITOR_VERSION
 ARG VS_CODE_EXT_CMAKETOOLS_VERSION
 ARG VS_CODE_EXT_NRF_DEVICETREE_VERSION
-ARG TOOLCHAIN_LIST
 ARG WGET_ARGS
 ARG VIRTUAL_ENV
 ARG TARGETARCH
@@ -160,7 +158,42 @@ RUN west zephyr-export
 
 RUN west packages pip --install
 
-RUN west sdk install
+# Zephyr SDK, fetched with curl instead of `west sdk install`. On some networks
+# (the lab LAN) many connections to GitHub's release-asset host are reset;
+# west's Python downloader and the SDK's setup.sh (wget) give up on the first
+# reset, while curl retries each file. Where even that is not enough, drop the
+# release files into sdk-cache/ in the build context (downloaded elsewhere) and
+# they are used instead of the network. Every archive is checked against the
+# release's sha256.sum either way. setup.sh then only does offline work: it skips
+# toolchains already present in gnu/, installs the host tools shipped in the
+# minimal archive (-h) and registers the CMake package (-c).
+# Same location as `west sdk install` used: /root/zephyr-sdk-<version>.
+ARG ZEPHYR_SDK_TOOLCHAINS="arm-zephyr-eabi riscv64-zephyr-elf xtensa-espressif_esp32_zephyr-elf xtensa-espressif_esp32s2_zephyr-elf xtensa-espressif_esp32s3_zephyr-elf"
+RUN --mount=type=bind,source=sdk-cache,target=/sdk-cache \
+    set -euo pipefail; \
+    v="$(cat /opt/toolchains/zephyr/SDK_VERSION)"; \
+    host="linux-$(uname -m)"; \
+    sdk="/root/zephyr-sdk-${v}"; \
+    base="https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v${v}"; \
+    get() { \
+        if [ -f "/sdk-cache/$1" ]; then echo "sdk-cache: $1"; cp "/sdk-cache/$1" .; \
+        else curl -fSL --no-progress-meter --retry 15 --retry-all-errors --retry-delay 5 \
+                  -o "$1" "${base}/$1"; fi; \
+    }; \
+    fetch() { get "$1" && grep "  $1\$" sha256.sum | sha256sum -c -; }; \
+    tmp="$(mktemp -d)"; cd "$tmp"; \
+    get sha256.sum; \
+    fetch "zephyr-sdk-${v}_${host}_minimal.tar.xz"; \
+    tar -xJf "zephyr-sdk-${v}_${host}_minimal.tar.xz" -C /root; \
+    mkdir -p "${sdk}/gnu"; \
+    for tc in ${ZEPHYR_SDK_TOOLCHAINS}; do \
+        f="toolchain_gnu_${host}_${tc}.tar.xz"; \
+        fetch "$f"; \
+        tar -xJf "$f" -C "${sdk}/gnu"; \
+        rm -f "$f"; \
+    done; \
+    cd /; rm -rf "$tmp"; \
+    cd "${sdk}" && ./setup.sh -h -c
 # -----------------------------
 # Set environment
 # -----------------------------
@@ -222,7 +255,7 @@ RUN chown root:root /root/.bashrc && chmod 0644 /root/.bashrc
 RUN echo "source ${VIRTUAL_ENV}/bin/activate" >> /root/.bashrc && \
     echo "source /opt/toolchains/zephyr/zephyr-env.sh" >> /root/.bashrc
 
-RUN echo "export ZEPHYR_SDK_INSTALL_DIR=/opt/toolchains/zephyr-sdk-0.17.4/" >> /root/.bashrc
+RUN echo "export ZEPHYR_SDK_INSTALL_DIR=/root/zephyr-sdk-${ZEPHYR_SDK_VERSION}" >> /root/.bashrc
 RUN python3 -m pip install esptool
 #RUN west packages pip --install
 
