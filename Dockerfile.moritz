@@ -203,6 +203,11 @@ WORKDIR /workspace
 
 # Install module-specific blobs with GitHub token and retry logic
 # (Prevents rate-limit issues when fetching from raw.githubusercontent.com)
+#
+# `west blobs fetch` only downloads what is missing, so each retry resumes.
+# The old loop ended with status 0 even when every attempt failed. One dropped blob
+# (esp32s3/libphy.a, 2026-11-28) then breaks every Wi-Fi build of every
+# Espressif target, so the image now fails if anything is still missing.
 ARG GITHUB_TOKEN
 
 RUN cd /opt/toolchains && \
@@ -210,13 +215,15 @@ RUN cd /opt/toolchains && \
     if [ -n "${GITHUB_TOKEN}" ]; then \
         git config --global http.https://github.com/.extraheader "Authorization: Bearer ${GITHUB_TOKEN}"; \
     fi && \
-    for i in {1..5}; do \
+    for i in $(seq 1 15); do \
         west blobs fetch hal_espressif && break || { \
             echo "Fetch failed (attempt $i). Retrying in 15 seconds..."; \
             sleep 15; \
         }; \
-    done && \
-    git config --global --unset-all http.https://github.com/.extraheader || true
+    done; \
+    git config --global --unset-all http.https://github.com/.extraheader || true; \
+    missing="$(west blobs list hal_espressif --format '{status} {path}' | grep -v '^A' || true)"; \
+    if [ -n "$missing" ]; then echo "Missing blobs:"; echo "$missing"; exit 1; fi
 
 # Build and install Espressif OpenOCD from source
 RUN cd /opt/toolchains && \
