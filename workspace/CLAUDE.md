@@ -4,6 +4,26 @@ Canonical guide for agents working in this workspace. `AGENTS.md` predates the
 current layout (it still assumes `hello_eink` is the only product app) — prefer
 this file when the two disagree.
 
+## Writing firmware: read the guidelines first
+
+**[`docs/firmware-guidelines.md`](docs/firmware-guidelines.md)** is binding for
+new code in every project:
+- `main()` only initialises;
+- control loops are `k_timer`-paced read → compute → actuate → publish
+  cycles;
+- **no float**: integers in units, plus `fix16_t` from the shared
+  `modules/libfixmath`;
+- every constant in Kconfig;
+- a MISRA C subset;
+- ztest on native_sim.
+
+The reference implementation is `projects/peristaltic_pump/firmware`.
+
+Shared Zephyr modules for products live in `modules/` (add them with
+`ZEPHYR_EXTRA_MODULES`):
+- `libfixmath`: vendored, pinned, options in menuconfig;
+- the course's `button`, `mcp9808`, `say_hello`.
+
 ## Repository layout: two nested git repos
 
 - **Outer repo** = the dev environment (`Dockerfile.*`, `compose.yml`,

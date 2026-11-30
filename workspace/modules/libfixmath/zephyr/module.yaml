@@ -1,0 +1,4 @@
+name: libfixmath
+build:
+  cmake: .
+  kconfig: Kconfig

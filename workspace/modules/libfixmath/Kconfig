@@ -1,0 +1,72 @@
+# libfixmath: Q16.16 fixed-point math (vendored, see README.md).
+# Each option maps to one of the library's own FIXMATH_* compile switches.
+
+menuconfig LIBFIXMATH
+	bool "libfixmath: Q16.16 fixed-point math"
+	help
+	  Portable fixed-point arithmetic (fix16_t, signed Q16.16: range
+	  -32768 .. +32767.99998, resolution 1/65536). For control loops on
+	  CPUs without an FPU. See workspace/docs/firmware-guidelines.md.
+
+if LIBFIXMATH
+
+config LIBFIXMATH_ROUNDING
+	bool "Round results to nearest (else truncate)"
+	default y
+	help
+	  Off defines FIXMATH_NO_ROUNDING: a little faster, but every
+	  multiply and divide truncates and errors accumulate in loops.
+
+config LIBFIXMATH_OVERFLOW_CHECK
+	bool "Detect overflow (fix16_overflow, saturating fix16_s* functions)"
+	default y
+	help
+	  Off defines FIXMATH_NO_OVERFLOW: fix16_add/sub become plain
+	  integer adds and the saturating variants disappear. Keep it on.
+
+config LIBFIXMATH_64BIT
+	bool "Use 64-bit intermediates"
+	default y
+	help
+	  Off defines FIXMATH_NO_64BIT, for 8/16-bit CPUs whose 64-bit
+	  arithmetic is too slow. 32-bit cores (RISC-V, Cortex-M, Xtensa)
+	  want it on.
+
+config LIBFIXMATH_HARD_DIVISION
+	bool "The CPU has a hardware divider"
+	default y
+	help
+	  Off defines FIXMATH_NO_HARD_DIVISION (a shift-subtract divide),
+	  for cores without a divide instruction such as Cortex-M0.
+
+config LIBFIXMATH_CACHE
+	bool "Cache exp/trig results in RAM"
+	help
+	  On leaves FIXMATH_NO_CACHE undefined: lookup caches of several
+	  KB of RAM. Off by default on small targets.
+
+config LIBFIXMATH_STR
+	bool "Text conversion (fix16_to_str, fix16_from_str)"
+	default y
+	help
+	  Decimal text without float or stdio: shells, settings, telemetry.
+
+config LIBFIXMATH_SQRT
+	bool "fix16_sqrt"
+
+config LIBFIXMATH_EXP
+	bool "fix16_exp, fix16_log, fix16_log2"
+
+config LIBFIXMATH_TRIG
+	bool "Trigonometry (sin, cos, tan, asin, acos, atan, atan2)"
+	select LIBFIXMATH_SQRT
+
+config LIBFIXMATH_SIN_LUT
+	bool "fix16_sin from a lookup table (fast, ~ 4 KB of flash)"
+	depends on LIBFIXMATH_TRIG
+
+config LIBFIXMATH_FAST_SIN
+	bool "fix16_sin by a cheaper, less accurate polynomial"
+	depends on LIBFIXMATH_TRIG && !LIBFIXMATH_SIN_LUT
+
+endif # LIBFIXMATH
