@@ -16,7 +16,12 @@
 # openocd-esp32 and Zephyr_ESP32S3-N16R8 are vendored upstream clones.
 # See backup/workspace-fossil-pre-split-2026-05-19.bundle for pre-split history.
 /workspace/projects/hello_eink/
+/workspace/projects/peristaltic_pump/
 /workspace/projects/labsc_lora/
 /workspace/projects/labsc_filament_oven/
 /workspace/openocd-esp32/
 /workspace/apps/Zephyr_ESP32S3-N16R8/
+
+# Optional local copy of the Zephyr SDK release files (see Dockerfile.moritz).
+/sdk-cache/*
+!/sdk-cache/.gitkeep

@@ -4,12 +4,12 @@
 ARG DEBIAN_VERSION=stable-20260421
 ARG PASSWORD="zephyr"
 # Zephyr 3.7.0 is not working with ESP32S3, see: https://github.com/zephyrproject-rtos/zephyr/issues/71397
-# Bumped past v4.4.0 to a main-branch HEAD that includes
-# CONFIG_NET_SOCKETS_TLS_SESSION_CACHE_PERSISTENT (added on main 2026-04-02
-# in commit 93eb99a2; not in any release tag at the time of this bump).
-# VERSION label set to 4.5.0-dev to signal post-release main.
-ARG ZEPHYR_RTOS_VERSION=4.5.0-dev
-ARG ZEPHYR_RTOS_COMMIT=fbfc5f19636d07f214b3f573fa9b673a58e7e932
+# Pinned to the v4.5.0 release tag (2026-10-28). It includes
+# CONFIG_NET_SOCKETS_TLS_SESSION_CACHE_PERSISTENT (main 2026-04-02, 93eb99a2)
+# and the upstream fix for the IPv6 NS-pending net_pkt leak. Previous pin:
+# 4.5.0-dev @ fbfc5f19 (main, 2026-04).
+ARG ZEPHYR_RTOS_VERSION=4.5.0
+ARG ZEPHYR_RTOS_COMMIT=41d10b59730406bbab4ca9f1fbbe9e96aafb4966
 ARG ZEPHYR_SDK_VERSION=1.0.1
 ARG VS_CODE_SERVER_VERSION=4.105.1
 ARG VS_CODE_SERVER_PORT=8800
@@ -17,7 +17,6 @@ ARG VS_CODE_EXT_CPPTOOLS_VERSION=1.28.3
 ARG VS_CODE_EXT_HEX_EDITOR_VERSION=1.11.1
 ARG VS_CODE_EXT_CMAKETOOLS_VERSION=1.21.36
 ARG VS_CODE_EXT_NRF_DEVICETREE_VERSION=2025.8.140
-ARG TOOLCHAIN_LIST="-t gnuarmemb -t xtensa-espressif_esp32_zephyr-elf -t xtensa-espressif_esp32s2_zephyr-elf -t xtensa-espressif_esp32s3_zephyr-elf"
 ARG WGET_ARGS="-q --show-progress --progress=bar:force:noscroll"
 ARG VIRTUAL_ENV=/opt/venv
 
@@ -38,7 +37,6 @@ ARG VS_CODE_EXT_CPPTOOLS_VERSION
 ARG VS_CODE_EXT_HEX_EDITOR_VERSION
 ARG VS_CODE_EXT_CMAKETOOLS_VERSION
 ARG VS_CODE_EXT_NRF_DEVICETREE_VERSION
-ARG TOOLCHAIN_LIST
 ARG WGET_ARGS
 ARG VIRTUAL_ENV
 ARG TARGETARCH
@@ -160,7 +158,42 @@ RUN west zephyr-export
 
 RUN west packages pip --install
 
-RUN west sdk install
+# Zephyr SDK, fetched with curl instead of `west sdk install`. On some networks
+# (the lab LAN) many connections to GitHub's release-asset host are reset;
+# west's Python downloader and the SDK's setup.sh (wget) give up on the first
+# reset, while curl retries each file. Where even that is not enough, drop the
+# release files into sdk-cache/ in the build context (downloaded elsewhere) and
+# they are used instead of the network. Every archive is checked against the
+# release's sha256.sum either way. setup.sh then only does offline work: it skips
+# toolchains already present in gnu/, installs the host tools shipped in the
+# minimal archive (-h) and registers the CMake package (-c).
+# Same location as `west sdk install` used: /root/zephyr-sdk-<version>.
+ARG ZEPHYR_SDK_TOOLCHAINS="arm-zephyr-eabi riscv64-zephyr-elf xtensa-espressif_esp32_zephyr-elf xtensa-espressif_esp32s2_zephyr-elf xtensa-espressif_esp32s3_zephyr-elf"
+RUN --mount=type=bind,source=sdk-cache,target=/sdk-cache \
+    set -euo pipefail; \
+    v="$(cat /opt/toolchains/zephyr/SDK_VERSION)"; \
+    host="linux-$(uname -m)"; \
+    sdk="/root/zephyr-sdk-${v}"; \
+    base="https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v${v}"; \
+    get() { \
+        if [ -f "/sdk-cache/$1" ]; then echo "sdk-cache: $1"; cp "/sdk-cache/$1" .; \
+        else curl -fSL --no-progress-meter --retry 15 --retry-all-errors --retry-delay 5 \
+                  -o "$1" "${base}/$1"; fi; \
+    }; \
+    fetch() { get "$1" && grep "  $1\$" sha256.sum | sha256sum -c -; }; \
+    tmp="$(mktemp -d)"; cd "$tmp"; \
+    get sha256.sum; \
+    fetch "zephyr-sdk-${v}_${host}_minimal.tar.xz"; \
+    tar -xJf "zephyr-sdk-${v}_${host}_minimal.tar.xz" -C /root; \
+    mkdir -p "${sdk}/gnu"; \
+    for tc in ${ZEPHYR_SDK_TOOLCHAINS}; do \
+        f="toolchain_gnu_${host}_${tc}.tar.xz"; \
+        fetch "$f"; \
+        tar -xJf "$f" -C "${sdk}/gnu"; \
+        rm -f "$f"; \
+    done; \
+    cd /; rm -rf "$tmp"; \
+    cd "${sdk}" && ./setup.sh -h -c
 # -----------------------------
 # Set environment
 # -----------------------------
@@ -170,6 +203,11 @@ WORKDIR /workspace
 
 # Install module-specific blobs with GitHub token and retry logic
 # (Prevents rate-limit issues when fetching from raw.githubusercontent.com)
+#
+# `west blobs fetch` only downloads what is missing, so each retry resumes.
+# The old loop ended with status 0 even when every attempt failed. One dropped blob
+# (esp32s3/libphy.a, 2026-11-28) then breaks every Wi-Fi build of every
+# Espressif target, so the image now fails if anything is still missing.
 ARG GITHUB_TOKEN
 
 RUN cd /opt/toolchains && \
@@ -177,13 +215,15 @@ RUN cd /opt/toolchains && \
     if [ -n "${GITHUB_TOKEN}" ]; then \
         git config --global http.https://github.com/.extraheader "Authorization: Bearer ${GITHUB_TOKEN}"; \
     fi && \
-    for i in {1..5}; do \
+    for i in $(seq 1 15); do \
         west blobs fetch hal_espressif && break || { \
             echo "Fetch failed (attempt $i). Retrying in 15 seconds..."; \
             sleep 15; \
         }; \
-    done && \
-    git config --global --unset-all http.https://github.com/.extraheader || true
+    done; \
+    git config --global --unset-all http.https://github.com/.extraheader || true; \
+    missing="$(west blobs list hal_espressif --format '{status} {path}' | grep -v '^A' || true)"; \
+    if [ -n "$missing" ]; then echo "Missing blobs:"; echo "$missing"; exit 1; fi
 
 # Build and install Espressif OpenOCD from source
 RUN cd /opt/toolchains && \
@@ -222,7 +262,7 @@ RUN chown root:root /root/.bashrc && chmod 0644 /root/.bashrc
 RUN echo "source ${VIRTUAL_ENV}/bin/activate" >> /root/.bashrc && \
     echo "source /opt/toolchains/zephyr/zephyr-env.sh" >> /root/.bashrc
 
-RUN echo "export ZEPHYR_SDK_INSTALL_DIR=/opt/toolchains/zephyr-sdk-0.17.4/" >> /root/.bashrc
+RUN echo "export ZEPHYR_SDK_INSTALL_DIR=/root/zephyr-sdk-${ZEPHYR_SDK_VERSION}" >> /root/.bashrc
 RUN python3 -m pip install esptool
 #RUN west packages pip --install
 

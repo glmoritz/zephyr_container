@@ -280,6 +280,127 @@
       "problemMatcher": []
     },
     {
+      "label": "Heltec: Flash Active Project",
+      "type": "shell",
+      "command": "bash",
+      "args": [
+        "${workspaceFolder}/scripts/zephyr-project.sh",
+        "flash",
+        "/dev/ttyUSB0"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Heltec: Monitor (miniterm, Dedicated Panel)",
+      "type": "shell",
+      "command": "python",
+      "args": [
+        "-m",
+        "serial.tools.miniterm",
+        "--raw",
+        "/dev/ttyUSB0",
+        "115200"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Heltec: Flash then Monitor",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Heltec: Flash Active Project",
+        "Heltec: Monitor (miniterm, Dedicated Panel)"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Heltec: Build, Flash then Monitor",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Zephyr: Build Active Project",
+        "Heltec: Flash Active Project",
+        "Heltec: Monitor (miniterm, Dedicated Panel)"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Debug: OpenOCD Heltec V3 (Dedicated Panel)",
+      "type": "shell",
+      "command": "openocd",
+      "args": [
+        "-f",
+        "/workspace/boards/heltec-v3-jtag.cfg",
+        "-c",
+        "init; reset halt; esp appimage_offset 0x0"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "isBackground": true,
+      "problemMatcher": [
+        {
+          "owner": "custom",
+          "pattern": {
+            "regexp": "."
+          },
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": ".",
+            "endsPattern": "Listening on port 3333 for gdb connections"
+          }
+        }
+      ]
+    },
+    {
+      "label": "Debug: Restart OpenOCD Heltec V3",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Debug: Stop OpenOCD",
+        "Debug: OpenOCD Heltec V3 (Dedicated Panel)"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Debug: Flash then OpenOCD Heltec V3",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Heltec: Flash Active Project",
+        "Debug: Stop OpenOCD",
+        "Debug: OpenOCD Heltec V3 (Dedicated Panel)"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Debug: Prepare Heltec V3 Session",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Zephyr: Build Active Project",
+        "Debug: OpenOCD Heltec V3 (Dedicated Panel)"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "Native sim: Build",
       "type": "shell",
       "command": "west",

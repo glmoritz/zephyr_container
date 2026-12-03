@@ -184,6 +184,68 @@ affected because they use the `.zephyr-tools` symlink.
 same as S3. The symlink tracks the active project's toolchain and survives SDK
 upgrades. **Never hardcode an SDK version path in `launch.json`.**
 
+### Heltec V3: flashing works, JTAG is not wired to the USB connector
+
+This one is hardware, not configuration, and no amount of `launch.json` will
+fix it. The V3's USB-C connector goes to a **CP2102 UART bridge** — Zephyr's
+own board doc says so ("Integrated CP2102 USB to serial port chip"), and the
+board DTS puts the console on `uart0` at GPIO43/44, which is what that bridge
+carries. The ESP32-S3's native USB-Serial-JTAG pins, **GPIO19 (D-) and GPIO20
+(D+)**, are broken out to the header and reach the connector not at all.
+
+So the two halves diverge completely:
+
+| | Heltec V3 | ESP32-C6 devkit |
+|---|---|---|
+| enumerates as | `10c4:ea60` → `/dev/ttyUSB0` | `303a:…` → `/dev/ttyACM0` |
+| flash | esptool over the CP2102 — **works** | esptool over native USB |
+| console | same CP2102 port | same native USB port |
+| JTAG | **absent** | same native USB port |
+
+Plugging in the stock cable and running the S3 OpenOCD config gives exactly:
+
+```
+Error: esp_usb_jtag: could not find or open device!
+```
+
+That is the board reporting the truth, not a broken config. Verified on the
+bench: `lsusb` shows the CP210x bridge and no Espressif device at all.
+
+**To get a debugger on this board, solder.** Two routes, and the cheaper one is
+also the less destructive:
+
+1. **Second USB cable to GPIO19/20** (`boards/heltec-v3-jtag.cfg`) — wire D-→19,
+   D+→20, GND→GND, leave VBUS off since the CP2102 cable already powers the
+   board. The chip then enumerates `303a:1001` and the existing S3 tooling
+   attaches with **no eFuse burn**. Nothing claims 19/20 — not the board DTS,
+   not the SX1262, not the OLED.
+2. **ESP-PROG on GPIO39-42** (`boards/heltec-v3-esp-prog.cfg`) — also free pins,
+   but on the S3 the JTAG signals default to the *internal* USB-Serial-JTAG
+   controller, so the probe does nothing until an **irreversible eFuse** is
+   burned (`DIS_USB_JTAG`, or `STRAP_JTAG_SEL` to make GPIO3 pick at reset).
+   More invasive than route 1, not less.
+
+Both cfgs are written and parse cleanly; they fail only at device-open, which
+is the correct behaviour with nothing wired.
+
+VS Code entries (`Heltec:` / `Heltec V3` prefixes throughout):
+
+| what | usable today |
+|---|---|
+| task `Heltec: Flash then Monitor` | **yes** — the working loop |
+| task `Heltec: Build, Flash then Monitor` | **yes** |
+| launch `Debug Heltec V3 (flash first, attach)` | only after route 1 or 2 |
+| launch `Debug Heltec V3 (as-is, program over JTAG)` | only after route 1 or 2 |
+
+Note the port: the Heltec tasks say `/dev/ttyUSB0`, and every pre-existing
+`Zephyr:`/`Debug:` task says `/dev/ttyACM0` because it was written for the C6
+and the S3 e-paper kit. Pointing a `Zephyr:` task at the Heltec silently talks
+to the wrong device, or to nothing.
+
+Until a JTAG link exists, the debugging that actually works on this board is
+the shell and the log stream on `/dev/ttyUSB0` — which is how the three Heltec
+apps were built and verified in the first place.
+
 ### Manual reproduction / smoke test
 
 Verifies the whole chain without VS Code:
@@ -317,6 +379,41 @@ Watchdog. The Watchdog must stay the lowest-priority thread in the system becaus
 its starvation is the detector; `oven_threads.h` carries a `BUILD_ASSERT` to that
 effect. The diagnostics thread cannot starve anything: it is blocked on the cycle
 semaphore or a timed sleep essentially all the time.
+
+## The SX126x PA trap (labsc_lora, patch 0003)
+
+Cost a full afternoon on 2026-08-14, so it is worth knowing before touching any
+SX126x app here (`lorawan_lrfhss`, `lr_fhss_tx`, and anything else on the USP
+radio path).
+
+`usp_zephyr/modules/usp_drivers/sx126x.cmake` selects the chip variant with
+`zephyr_library_compile_definitions_ifdef(... SX1262)`, which is scoped to the
+zephyr_library current at include time — LBM's `ral_sx126x.c`. It never reaches
+`drivers/usp/sx126x/sx126x_ral_bsp.c`, the one file whose `#if defined(SX1262)`
+picks the PA. Without it, an SX1262 board builds the **SX1261 low-power PA**
+path, which on an SX1262 is not bonded to the antenna, and the power ceiling
+drops from 22 dBm to 15.
+
+**The radio then transmits into nothing while looking perfectly healthy.** Every
+SPI command is accepted, TxDone fires with the correct time-on-air, the RX
+windows open on the right frequencies at exactly +5 s / +6 s. There is no error
+anywhere. On the Heltec V3 this presented as 100+ consecutive OTAA join
+failures with the gateway two metres away logging nothing at all.
+
+Diagnosis that actually works, and the order matters:
+
+1. Ask the **network server** whether the frame arrived — not the device
+   whether it transmitted. Keys and nonces cannot fail a frame that never
+   arrived, so checking them first wastes the afternoon.
+2. Confirm the variant macro really reached the BSP:
+   `grep sx126x_ral_bsp build/compile_commands.json` must show `-DSX1262`, not
+   just `-DSX126X`.
+3. A second stack on the same board (RadioLib, or `apps/lorawan_join` on
+   loramac-node) joining from the same antenna proves the hardware and reduces
+   the question to "what does this stack do differently".
+
+Fixed by `projects/labsc_lora/patches/0003-*`, applied by that repo's
+`setup.sh`. If a fresh clone ever skips `bash setup.sh`, this comes back.
 
 ## Gotchas checklist
 
