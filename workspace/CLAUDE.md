@@ -148,7 +148,9 @@ switches behaviour for it alone (C6/LoRa projects are untouched):
   stops in MCUboot first. After an OTA, slot0 holds the OTA image: debug with
   *that* build's ELF.
 - The signing key is `projects/hello_eink/keys/mcuboot-ecdsa-p256.pem`
-  (gitignored; see `keys/README.md`). Image version comes from the project's
+  (gitignored; see `keys/README.md`). Its backup is the user's personal
+  KeePass, entry "Key firmware LLSS": restore from there on a new machine,
+  never `imgtool keygen` a replacement, or shipped units will refuse every update. Image version comes from the project's
   `VERSION` file; changing it needs a **pristine** build (the imgtool version is
   a Kconfig default captured at first configure).
 - Flash layout: `boards/custom/eink_llss_esp32/eink_llss_esp32-partitions.dtsi`
