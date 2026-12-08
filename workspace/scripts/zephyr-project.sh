@@ -18,6 +18,15 @@ openocd_link="$tool_dir/openocd"
 compile_commands_link="$workspace_root/compile_commands.json"
 firmware_link="$workspace_root/zephyr.bin"
 elf_link="$workspace_root/zephyr.elf"
+# Generated per project by refresh_links: the GDB commands that flash it over
+# JTAG, and the offset OpenOCD must use to find the application image.
+program_gdb="$tool_dir/program.gdb"
+appimage_offset_file="$tool_dir/appimage_offset"
+# MCUboot projects: how much of the end of each slot to erase on a USB/JTAG
+# flash. That is where MCUboot keeps its swap state (the image trailer); a
+# stale one there would make the bootloader swap the fresh image back out, or
+# revert it, on the next boot. 64 KB covers the trailer of a 6 MB slot.
+mcuboot_trailer_erase=0x10000
 
 usage() {
     cat <<'EOF'
@@ -26,7 +35,11 @@ Usage:
   zephyr-project.sh build
   zephyr-project.sh flash [port]
   zephyr-project.sh current
-    zephyr-project.sh openocd
+  zephyr-project.sh openocd [board.cfg]
+
+A project with a sysbuild.conf is built with --sysbuild (MCUboot + signed
+app); flash then writes the bootloader, the signed app at slot0 and clears
+both slots' MCUboot trailers.
 EOF
 }
 
@@ -171,6 +184,28 @@ read_cache_value() {
     sed -n "s#^${key}:[^=]*=##p" "$cache_file" | head -n 1
 }
 
+# A project opts into MCUboot by carrying a sysbuild.conf. Its build dir then
+# holds one sub-build per image (listed in domains.yaml), and the app's own
+# CMake cache, ELF and compile_commands live in build/<app>/, not build/.
+uses_sysbuild() {
+    [[ -f "$1/sysbuild.conf" ]]
+}
+
+app_build_dir() {
+    local build_dir="$1/build"
+    local domain
+
+    if [[ -f "$build_dir/domains.yaml" ]]; then
+        domain="$(sed -n 's/^default: *//p' "$build_dir/domains.yaml" | head -n 1)"
+        if [[ -n "$domain" && -d "$build_dir/$domain" ]]; then
+            printf '%s\n' "$build_dir/$domain"
+            return 0
+        fi
+    fi
+
+    printf '%s\n' "$build_dir"
+}
+
 add_unique_candidate() {
     local dir="$1"
 
@@ -191,7 +226,8 @@ add_unique_candidate() {
 }
 
 find_zephyr_sdk_root() {
-    local cache_file="${active_project:-}/build/CMakeCache.txt"
+    local cache_file
+    cache_file="$(app_build_dir "${active_project:-}")/CMakeCache.txt"
     local candidate
     local sdk_root
 
@@ -219,11 +255,12 @@ find_zephyr_sdk_root() {
 find_tool_path() {
     local tool_name="$1"
     local cache_key="$2"
-    local cache_file="${active_project:-}/build/CMakeCache.txt"
+    local cache_file
     local cached_path
     local sdk_root
     local candidate
 
+    cache_file="$(app_build_dir "${active_project:-}")/CMakeCache.txt"
     cached_path="$(read_cache_value "$cache_file" "$cache_key" 2>/dev/null || true)"
     if [[ -n "$cached_path" && -x "$cached_path" ]]; then
         printf '%s\n' "$cached_path"
@@ -284,7 +321,8 @@ ensure_toolchain_env() {
 }
 
 build_cache_uses_missing_toolchain() {
-    local cache_file="$1/build/CMakeCache.txt"
+    local cache_file
+    cache_file="$(app_build_dir "$1")/CMakeCache.txt"
     local cached_compiler
     local cached_sdk
 
@@ -321,9 +359,16 @@ require_active_project() {
 
 refresh_links() {
     local app_dir="$1"
-    local compile_commands="$app_dir/build/compile_commands.json"
-    local firmware_bin="$app_dir/build/zephyr/zephyr.bin"
-    local firmware_elf="$app_dir/build/zephyr/zephyr.elf"
+    local app_build
+    app_build="$(app_build_dir "$app_dir")"
+    local compile_commands="$app_build/compile_commands.json"
+    local firmware_bin="$app_build/zephyr/zephyr.bin"
+    local firmware_elf="$app_build/zephyr/zephyr.elf"
+
+    # MCUboot builds: the image that goes into slot0 is the signed one.
+    if [[ -f "$app_build/zephyr/zephyr.signed.bin" ]]; then
+        firmware_bin="$app_build/zephyr/zephyr.signed.bin"
+    fi
 
     if [[ -f "$compile_commands" ]]; then
         ln -sfn "$compile_commands" "$compile_commands_link"
@@ -341,6 +386,42 @@ refresh_links() {
         ln -sfn "$firmware_elf" "$elf_link"
     else
         rm -f "$elf_link"
+    fi
+
+    write_debug_flash_files "$app_dir"
+}
+
+# Writes program.gdb (sourced by launch.json to flash over JTAG) and
+# appimage_offset (read by `openocd`), so the VS Code configs stay
+# project-agnostic: a plain image goes to 0x0, an MCUboot project gets the
+# bootloader at its partition, the signed app at slot0 and both trailers wiped.
+write_debug_flash_files() {
+    local app_dir="$1"
+    local app_build
+    app_build="$(app_build_dir "$app_dir")"
+    local mcuboot_bin="$app_dir/build/mcuboot/zephyr/zephyr.bin"
+    local signed_bin="$app_build/zephyr/zephyr.signed.bin"
+    local BOOT_OFFSET="" BOOT_SIZE="" SLOT0_OFFSET="" SLOT0_SIZE="" SLOT1_OFFSET="" SLOT1_SIZE=""
+
+    mkdir -p "$tool_dir"
+
+    if uses_sysbuild "$app_dir" && [[ -f "$mcuboot_bin" && -f "$signed_bin" ]] \
+        && eval "$(python3 "$script_dir/flash_layout.py" "$app_build")" \
+        && [[ -n "$SLOT0_OFFSET" && -n "$SLOT1_OFFSET" ]]; then
+        printf '%s\n' "$SLOT0_OFFSET" > "$appimage_offset_file"
+        cat > "$program_gdb" <<EOF
+# Generated by zephyr-project.sh for $app_dir (MCUboot). Do not edit.
+mon program_esp $mcuboot_bin $BOOT_OFFSET verify
+mon program_esp $signed_bin $SLOT0_OFFSET verify
+mon flash erase_address $(printf '0x%x' $((SLOT0_OFFSET + SLOT0_SIZE - mcuboot_trailer_erase))) $mcuboot_trailer_erase
+mon flash erase_address $(printf '0x%x' $((SLOT1_OFFSET + SLOT1_SIZE - mcuboot_trailer_erase))) $mcuboot_trailer_erase
+EOF
+    else
+        printf '0x0\n' > "$appimage_offset_file"
+        cat > "$program_gdb" <<EOF
+# Generated by zephyr-project.sh for $app_dir. Do not edit.
+mon program_esp $firmware_link 0x0 verify
+EOF
     fi
 }
 
@@ -441,7 +522,28 @@ cmd_build() {
         echo "Detected stale toolchain paths in the build cache. Re-configuring from a pristine build directory."
     fi
 
+    if uses_sysbuild "$active_project"; then
+        # sysbuild resolves the board before the app's CMakeLists.txt runs, so
+        # the project-local board (BOARD_ROOT appended there) is passed in.
+        cmake_args+=("-DBOARD_ROOT=$active_project")
+    fi
+
+    # Switching a build dir between plain and sysbuild layouts cannot be done
+    # incrementally.
+    if [[ -f "$active_project/build/CMakeCache.txt" ]]; then
+        local want_sysbuild=0 have_sysbuild=0
+        uses_sysbuild "$active_project" && want_sysbuild=1
+        [[ -f "$active_project/build/domains.yaml" ]] && have_sysbuild=1
+        if (( want_sysbuild != have_sysbuild )); then
+            pristine_mode="always"
+            echo "Build dir layout changes (sysbuild=$want_sysbuild). Re-configuring from a pristine build directory."
+        fi
+    fi
+
     west_args+=("$pristine_mode")
+    if uses_sysbuild "$active_project"; then
+        west_args+=("--sysbuild")
+    fi
     west_args+=("-b" "$board")
 
     if [[ -f "$active_project/debug.conf" ]]; then
@@ -468,10 +570,69 @@ cmd_build() {
     echo "Build complete for: $active_project"
 }
 
+esptool_run() {
+    python -m esptool --port "$1" --chip auto --baud 921600 "${@:2}"
+}
+
+# MCUboot project: bootloader + signed app, and both slots' trailers erased so
+# MCUboot treats the USB-flashed image as plain and permanent (no pending swap,
+# no revert of an unconfirmed test image). Nothing outside those ranges is
+# touched: the storage partition (credentials, settings) survives.
+flash_sysbuild() {
+    local port="$1"
+    local app_build
+    app_build="$(app_build_dir "$active_project")"
+    local mcuboot_bin="$active_project/build/mcuboot/zephyr/zephyr.bin"
+    local app_bin="$app_build/zephyr/zephyr.signed.bin"
+    local BOOT_OFFSET="" BOOT_SIZE="" SLOT0_OFFSET="" SLOT0_SIZE="" SLOT1_OFFSET="" SLOT1_SIZE=""
+    local f
+
+    for f in "$mcuboot_bin" "$app_bin"; do
+        if [[ ! -f "$f" ]]; then
+            echo "Firmware binary not found: $f" >&2
+            echo "Build the active project first." >&2
+            exit 1
+        fi
+    done
+
+    eval "$(python3 "$script_dir/flash_layout.py" "$app_build")"
+    if [[ -z "$BOOT_OFFSET" || -z "$SLOT0_OFFSET" || -z "$SLOT1_OFFSET" ]]; then
+        echo "No boot/slot0/slot1 partitions in $app_build devicetree." >&2
+        exit 1
+    fi
+
+    local app_size boot_size
+    app_size="$(stat -c %s "$app_bin")"
+    boot_size="$(stat -c %s "$mcuboot_bin")"
+    if (( app_size > SLOT0_SIZE - mcuboot_trailer_erase )); then
+        echo "Signed image ($app_size B) runs into slot0's trailer area." >&2
+        exit 1
+    fi
+    if (( boot_size > BOOT_SIZE )); then
+        echo "MCUboot ($boot_size B) does not fit its partition ($BOOT_SIZE B)." >&2
+        exit 1
+    fi
+
+    local slot0_trailer slot1_trailer
+    slot0_trailer="$(printf '0x%x' $((SLOT0_OFFSET + SLOT0_SIZE - mcuboot_trailer_erase)))"
+    slot1_trailer="$(printf '0x%x' $((SLOT1_OFFSET + SLOT1_SIZE - mcuboot_trailer_erase)))"
+
+    echo "MCUboot @ $BOOT_OFFSET, app @ $SLOT0_OFFSET; erasing trailers @ $slot0_trailer, $slot1_trailer"
+    esptool_run "$port" --before default_reset --after no_reset erase-region "$slot0_trailer" "$mcuboot_trailer_erase"
+    esptool_run "$port" --before default_reset --after no_reset erase-region "$slot1_trailer" "$mcuboot_trailer_erase"
+    esptool_run "$port" --before default_reset --after hard_reset write-flash -u --flash_size detect \
+        "$BOOT_OFFSET" "$mcuboot_bin" "$SLOT0_OFFSET" "$app_bin"
+}
+
 cmd_flash() {
     require_active_project
     local port="${1:-/dev/ttyACM0}"
     local firmware_bin="$active_project/build/zephyr/zephyr.bin"
+
+    if uses_sysbuild "$active_project"; then
+        flash_sysbuild "$port"
+        return
+    fi
 
     if [[ ! -f "$firmware_bin" ]]; then
         echo "Firmware binary not found: $firmware_bin" >&2
@@ -487,20 +648,30 @@ cmd_current() {
     echo "$active_project"
 }
 
+# OpenOCD for the active project, with the right `esp appimage_offset`
+# (0x0 for a plain image, slot0 for an MCUboot project). Uses the openocd on
+# PATH, as the VS Code tasks always did: the SDK one behind openocd_link has
+# no ESP32-C6 support.
 cmd_openocd() {
     require_active_project
 
-    local openocd_bin
-    openocd_bin="${openocd_link}"
+    local board_cfg="${1:-$workspace_root/boards/esp32s3-zephyr.cfg}"
+    local openocd_bin offset="0x0"
 
+    if ! openocd_bin="$(command -v openocd)"; then
+        openocd_bin="$openocd_link"
+    fi
     if [[ ! -x "$openocd_bin" ]]; then
-        echo "OpenOCD executable not found. Checked: $openocd_bin" >&2
+        echo "OpenOCD executable not found. Checked: PATH, $openocd_link" >&2
         exit 1
     fi
 
+    write_debug_flash_files "$active_project"
+    offset="$(<"$appimage_offset_file")"
+
     exec "$openocd_bin" \
-        -f "$workspace_root/boards/esp32s3-zephyr.cfg" \
-        -c "init; reset halt; esp appimage_offset 0x0"
+        -f "$board_cfg" \
+        -c "init; reset halt; esp appimage_offset $offset"
 }
 
 command_name="${1:-}"
@@ -522,7 +693,7 @@ case "$command_name" in
         cmd_current
         ;;
     openocd)
-        cmd_openocd
+        cmd_openocd "$@"
         ;;
     *)
         usage

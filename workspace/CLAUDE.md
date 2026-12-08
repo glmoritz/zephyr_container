@@ -125,6 +125,40 @@ Flashing is plain esptool (`python -m esptool --port <port> --chip auto --baud
 921600 ... write-flash -u --flash_size detect 0x0 zephyr.bin`) — it does **not**
 use JTAG, which is why flashing can succeed while debugging fails.
 
+### MCUboot projects (`sysbuild.conf` present — currently `hello_eink`)
+
+A project that carries a `sysbuild.conf` is an MCUboot project, and the helper
+switches behaviour for it alone (C6/LoRa projects are untouched):
+
+- **build** adds `--sysbuild` and `-DBOARD_ROOT=<project>` (sysbuild resolves
+  the board before the app's CMakeLists runs). Output is per image:
+  `build/mcuboot/zephyr/zephyr.bin` and `build/<app>/zephyr/zephyr.signed.bin`.
+  `/workspace/zephyr.{bin,elf}` and `compile_commands.json` point into
+  `build/<app>/` (`zephyr.bin` → the **signed** image).
+- **flash** writes MCUboot at `boot_partition`, the signed app at `slot0`,
+  and erases the last 64 KB of slot0 and slot1 (MCUboot's swap trailers) so a
+  stale pending/unconfirmed OTA can't swap the fresh image out. Nothing else is
+  touched: `storage_partition` (credentials, WiFi, settings) survives.
+  **Never write an MCUboot project at 0x0 by hand** — that overwrites the
+  bootloader.
+- **Debug**: offsets come from the build's devicetree (`scripts/flash_layout.py`).
+  `zephyr-project.sh openocd [cfg]` sets `esp appimage_offset` to slot0
+  (0x20000); the OpenOCD tasks call it. `launch.json` flashes over JTAG by
+  sourcing the generated `.vscode/.zephyr-tools/program.gdb`. `reset halt` now
+  stops in MCUboot first. After an OTA, slot0 holds the OTA image: debug with
+  *that* build's ELF.
+- The signing key is `projects/hello_eink/keys/mcuboot-ecdsa-p256.pem`
+  (gitignored; see `keys/README.md`). Image version comes from the project's
+  `VERSION` file; changing it needs a **pristine** build (the imgtool version is
+  a Kconfig default captured at first configure).
+- Flash layout: `boards/custom/eink_llss_esp32/eink_llss_esp32-partitions.dtsi`
+  — frozen once units ship; read its header before touching it.
+- OTA (device updates itself from LLSS): `projects/hello_eink/docs/OTA.md`.
+  Server side and runbooks: `eink_llss/docs/firmware-ota.md`. Bench test
+  images: add `ota-test.conf` to `EXTRA_CONF_FILE` (fast timings, any hour) and
+  build into `build-ota/` (ignored). Keep bench units on `update_channel=none`
+  unless you are testing OTA, or LLSS will replace your USB-flashed build.
+
 ## Debugging (VS Code tasks + launch configs)
 
 Two independent halves; diagnose them separately.

@@ -1,2 +1,3 @@
-python -m esptool --port "/dev/ttyACM0" --chip auto --baud 921600 --before default_reset --after hard_reset write-flash -u --flash_size detect 0x0 "./build/zephyr/zephyr.bin"
-
+# Flash the active project. Delegates to the helper, which knows whether the
+# project is a plain image at 0x0 or MCUboot + a signed app (sysbuild.conf).
+bash /workspace/scripts/zephyr-project.sh flash "${1:-/dev/ttyACM0}"

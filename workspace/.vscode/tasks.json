@@ -115,12 +115,11 @@
     {
       "label": "Debug: OpenOCD (Active Project)",
       "type": "shell",
-      "command": "openocd",
+      "command": "bash",
       "args": [
-        "-f",
-        "/workspace/boards/esp32s3-zephyr.cfg",
-        "-c",
-        "init; reset halt; esp appimage_offset 0x0"
+        "${workspaceFolder}/scripts/zephyr-project.sh",
+        "openocd",
+        "/workspace/boards/esp32s3-zephyr.cfg"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -147,12 +146,11 @@
     {
       "label": "Debug: OpenOCD (Active Project, Dedicated Panel)",
       "type": "shell",
-      "command": "openocd",
+      "command": "bash",
       "args": [
-        "-f",
-        "/workspace/boards/esp32s3-zephyr.cfg",
-        "-c",
-        "init; reset halt; esp appimage_offset 0x0"
+        "${workspaceFolder}/scripts/zephyr-project.sh",
+        "openocd",
+        "/workspace/boards/esp32s3-zephyr.cfg"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -221,12 +219,11 @@
     {
       "label": "Debug: OpenOCD C6 (Active Project, Dedicated Panel)",
       "type": "shell",
-      "command": "openocd",
+      "command": "bash",
       "args": [
-        "-f",
-        "/workspace/boards/esp32c6-zephyr.cfg",
-        "-c",
-        "init; reset halt; esp appimage_offset 0x0"
+        "${workspaceFolder}/scripts/zephyr-project.sh",
+        "openocd",
+        "/workspace/boards/esp32c6-zephyr.cfg"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
