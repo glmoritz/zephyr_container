@@ -1,0 +1,8 @@
+# The image's build context is only what Dockerfile.moritz uses. Everything
+# else (workspace/ with its build trees, captures, backups) stays out.
+*
+!.bashrc
+!scripts/entrypoint.sh
+!zephyr-constraints.txt
+!zephyr-patches/
+!sdk-cache/

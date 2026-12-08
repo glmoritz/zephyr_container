@@ -8,6 +8,28 @@ The full Introduction to Zephyr video series can be found [here](https://www.you
 
 > **Note**: The video series and development environment were built specifically around the ESP32. You are welcome to try a non-Espressif board, but I cannot promise it will work. Also, some features (e.g. WiFi) might not be available. There are notes after the *Getting Started* section on how to build Docker images for other targets.
 
+## One image for every machine (read this first)
+
+This fork runs **one** Zephyr image everywhere, pulled from Docker Hub
+(`glmoritz/zephyr-dev`), so no two
+machines can drift:
+
+```sh
+git clone git@github.com:glmoritz/zephyr_container.git && cd zephyr_container
+docker compose pull && docker compose up -d   # or open the folder as a VS Code devcontainer
+docker exec zephyr bash -c 'cd /workspace && bash scripts/zephyr-project.sh build'
+```
+
+Products are separate repos cloned under `workspace/projects/` (see
+`workspace/CLAUDE.md`). The image is built only by `scripts/build-image.sh`
+(maintainer, then `--push`): Zephyr is pinned to 4.5.0-dev `fbfc5f19636` with
+our fixes from `zephyr-patches/`, the Python packages to
+`zephyr-constraints.txt`. Never patch or update the toolchain inside a running
+container; change those files, bump the tag (`scripts/build-image.sh`,
+`.devcontainer/devcontainer.json`, `compose.yml`) and push a new image.
+
+The rest of this README is the course's original setup text.
+
 ## Development Environment: Espressif
 
 This is a development environment for creating Docker images with the Zephyr toolchain used to build source code for the ESP32. You build the image for your desired toolchain, store projects in the *workspace/* directory, and then run the image whenever you want to build (e.g. `west build`) the project. The intention is to use this environment as your VS Code working directory, but it is usable outside of VS Code.

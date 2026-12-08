@@ -74,13 +74,35 @@ run on hardware** — no board was attached when they were written.
 Everything runs **inside the container**. Host paths (`/home/guilherme/...`)
 must not appear in build/debug configs.
 
-Running container: `Zephyr-Introduction` (a VS Code devcontainer, *not* the one
-`compose.yml` describes — `compose.yml` is a leftover alternative and does not
-map `/dev`). To work from the host:
+### One image, every machine
+
+There is exactly **one** toolchain image:
+`glmoritz/zephyr-dev:<tag>`, built by `scripts/build-image.sh` from
+`Dockerfile.moritz` and pulled from Docker Hub by every machine. It pins Zephyr
+(4.5.0-dev `fbfc5f19636`), applies `zephyr-patches/`, pins the Python
+packages (`zephyr-constraints.txt`), the SDK (1.0.1) and OpenOCD. The tag is
+written in three places that change together: `scripts/build-image.sh`,
+`.devcontainer/devcontainer.json`, `compose.yml`.
+
+**Never change the toolchain inside a running container** (no `git checkout`
+in `/opt/toolchains`, no hand-applied patches, no `pip install`). Change the
+Dockerfile, the patches or the constraints, bump the tag, rebuild, push, pull
+everywhere. Until 2026-12-08 the containers had drifted from the Dockerfile
+(a hand-moved Zephyr pin, hand-applied patches) and no two machines matched.
+
+Two ways to run it, same image:
+- VS Code devcontainer, container `Zephyr-Introduction`;
+- headless (`docker compose up -d` in the repo root), container `zephyr`:
+  for machines without VS Code and for agents.
+
+To work from the host:
 
 ```bash
-docker exec Zephyr-Introduction bash -lc '<command>'
+docker exec zephyr bash -c '<command>'     # or Zephyr-Introduction
 ```
+
+`ZEPHYR_BASE`, the SDK path and the venv are set in the image's environment,
+so plain `bash -c` works; no sourcing needed.
 
 The board enumerates as `/dev/ttyACM0` inside the container (ESP32-C6 native
 USB-Serial-JTAG — same port carries both the serial console and JTAG).
@@ -245,7 +267,7 @@ upgrades. **Never hardcode an SDK version path in `launch.json`.**
 Verifies the whole chain without VS Code:
 
 ```bash
-docker exec Zephyr-Introduction bash -lc '
+docker exec Zephyr-Introduction bash -c '
 nohup openocd -f /workspace/boards/esp32c6-zephyr.cfg \
   -c "init; reset halt; esp appimage_offset 0x0" >/tmp/ocd.log 2>&1 &
 for i in $(seq 1 40); do grep -q "Listening on port 3333" /tmp/ocd.log && break; sleep 0.5; done
@@ -263,7 +285,7 @@ Healthy output: TAP id `0x0000dc25`, `Examined RISC-V core`, `XLEN=32`,
 `src/main.c`.
 
 Do **not** run `continue` in a `-batch` GDB smoke test — it blocks forever.
-Also avoid `pkill -f openocd` inside `docker exec bash -lc`: the pattern matches
+Also avoid `pkill -f openocd` inside `docker exec bash -c`: the pattern matches
 the wrapper shell's own command line and kills the session. Use `pkill -x`.
 
 ## Bench instrumentation (labsc_filament_oven)
@@ -387,12 +409,11 @@ semaphore or a timed sleep essentially all the time.
 - Keep product-specific boards/overlays inside the product repo
   (`projects/<name>/boards/`), not in `/workspace/boards` (which holds shared
   OpenOCD configs and course example boards).
-- `docker exec … bash -lc` does **not** read `/root/.bashrc`, which is where
-  `zephyr-env.sh` is sourced. Without it `ZEPHYR_BASE` is the stale
-  `/workspace/zephyr` baked into the image and `west build` fails with "unknown
-  command build". Prefix scripted builds with
-  `source /opt/toolchains/zephyr/zephyr-env.sh;`. (The west workspace itself is
-  `/opt/toolchains`, not `/workspace`.)
+- Use `docker exec … bash -c`, not `bash -lc`: a login shell resets `PATH`
+  from `/etc/profile` and loses the venv (`west: command not found`). Images
+  before `4.5.0-dev-fbfc5f19-r1` also had a stale `ZEPHYR_BASE=/workspace/zephyr`
+  and needed `export ZEPHYR_BASE=/opt/toolchains/zephyr`. (The west workspace
+  is `/opt/toolchains`, not `/workspace`.)
 - The oven's protection sensor (`tc1`) reading a constant `0.00 °C` raises **no
   fault**: zero is inside the plausibility window `[-20, +300] °C`. This is the
   documented MAX6675 gap (`SAFETY-STATUS.md`: open-thermocouple detection only,

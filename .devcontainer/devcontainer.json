@@ -1,9 +1,9 @@
 {
   "name": "Zephyr Development Environment for Espressif",
-  "build": {
-    "dockerfile": "../Dockerfile.moritz",
-    "context": ".."
-  },
+  // THE Zephyr image, pulled from Docker Hub: the same bytes on every machine.
+  // Built by scripts/build-image.sh from Dockerfile.moritz; bump the tag there
+  // and here together.
+  "image": "glmoritz/zephyr-dev:4.5.0-dev-fbfc5f19-r1",
   "customizations": {
     "vscode": {
       "extensions": [
