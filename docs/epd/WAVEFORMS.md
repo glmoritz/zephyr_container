@@ -266,3 +266,57 @@ Open:
 - Ghost build-up over many fast updates; retention after power cut
   (expected DU-grade, i.e. fades like the OTP partial — the full / deep
   partial remain the consolidation).
+
+## 7. Full refresh under-drives in one pass (2026-12-08) — OPEN
+
+**Symptom (user):** in summer the full refresh looks faded ("when it's
+hot"); partials look fine. Reproduced on the main board at **26–28 °C**
+(SHTC3), 0.3.1, normal `lut_gc_mode2` full (`0xCF`, 1961–1965 ms).
+
+**Glass tests** (all over the serial shell, `epd hold on` + `epd floor 0`,
+real server frame snapshotted with `epd snap` and replayed with
+`epd restore`; user judged by eye):
+
+| # | Sequence | What the single full started from | Result |
+|---|---|---|---|
+| A | blocks: full, then right half inverted by `partial` | white/black blocks | no seam: solid black/white equal on both halves; faint stain of the old frame in the black |
+| 1 | server frame shown by partial → `epd full` | partial-drawn frame | **faded** |
+| 2 | split: left = 2nd full of same image, right = partial from white | full-drawn same image | **both fine** |
+| 3 | `pattern white; full; restore; partial; full` | partial-drawn frame | **faded** |
+| 4 | as 3 + `epd seq b1 - - none` before the full (load real temp + OTP mode-1 tables incl. voltages) | partial-drawn frame | **less faded**, left side still faded |
+| 5 | as 3 + `epd seq 99 - 14 none` (OTP mode-2 tables at a forced 20 °C) | partial-drawn frame | **faded** |
+| 6 | `pattern white; full; restore; full` | full-drawn white | **less faded**, still faded |
+
+**Conclusion:** one pass of `lut_gc_mode2` no longer drives the image to
+saturation; a second pass over the same image does (test 2). Starting from
+a partial-drawn (shallow DU) state makes it worse (1/3 vs 6). The drive
+voltages left by the last OTP load nudge the result (4) but are not the
+cause (5): the full never writes `0x03/0x04/0x2C`, so it runs on whatever
+the last OTP-loading sequence set — still a latent dependency, see below.
+
+**Not a regression:** no commit since the July validation (e81aba1) touches
+the full path — the only `0x37`/LUT writes added later are in the fast-drive
+engine, compiled out since 2026-10-20 — and the full still takes exactly the
+1965 ms measured in July, so the LUT timing reaches the controller intact
+(SPI went to 40 MHz on 07-23). The waveform was tuned on glass on
+2026-07-04 (winter); the margin was thin and summer temperatures push it
+under. Likely the same under-drive explains the faint ghost in test A.
+
+**Plan (not started):**
+1. A live tuning command (`epd gc flash=<n> set=<frames>` or similar)
+   that rebuilds `lut_gc_mode2` in RAM, so variants are tried without a
+   reflash per step.
+2. Sweep at room temperature, starting point: set phase 20 → 30 frames and
+   a third inversion flash. Acceptance: test 3 (full straight after a
+   partial-drawn frame) clean in **one** pass; keep the DC balance (black
+   and white rows net equal frames). Note the refresh time cost (today
+   1.96 s).
+3. Repeat hot (hair dryer on the panel front) and log the controller
+   temperature with every full (`0x18=0x80`, then read `0x1B`; or the SHTC3
+   as a proxy). If one waveform holds winter to summer, done; otherwise
+   pick per temperature band.
+4. Decide whether the full should set its own voltages (`0x03/0x04/0x2C`,
+   or a pinned OTP band via `0x1A` + `0x91`/`0x99`) instead of inheriting
+   the last OTP load's — test 4 shows they matter.
+
+Restore the board after any of these tests: `epd floor 20`, `epd hold off`.
