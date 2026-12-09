@@ -92,13 +92,15 @@ everywhere. Until 2026-12-08 the containers had drifted from the Dockerfile
 
 Two ways to run it, same image:
 - VS Code devcontainer, container `Zephyr-Introduction`;
-- headless (`docker compose up -d` in the repo root), container `zephyr`:
-  for machines without VS Code and for agents.
+- headless (`docker compose up -d` in the repo root): for machines without
+  VS Code and for agents. The container is named after the clone directory
+  (`<dir>-zephyr-1`); a machine may hold several clones, each with its own.
 
-To work from the host:
+To work from the host, in the clone's root directory:
 
 ```bash
-docker exec zephyr bash -c '<command>'     # or Zephyr-Introduction
+docker compose exec -T zephyr bash -c '<command>'   # cwd is /workspace
+docker exec Zephyr-Introduction bash -c '<command>' # the devcontainer
 ```
 
 `ZEPHYR_BASE`, the SDK path and the venv are set in the image's environment,

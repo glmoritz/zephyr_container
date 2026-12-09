@@ -2,13 +2,17 @@
 # for machines without VS Code or for agents driving builds over `docker exec`:
 #
 #   docker compose up -d
-#   docker exec zephyr bash -c 'cd /workspace && bash scripts/zephyr-project.sh build'
+#   docker compose exec -T zephyr bash -c 'bash scripts/zephyr-project.sh build'
+#
+# Run both from this directory. No fixed container_name: a machine may hold
+# several clones of this repo (one per group of projects), each with its own
+# container (<clone dir>-zephyr-1), and `docker compose exec zephyr` always
+# reaches this clone's one.
 #
 # Bump the tag together with scripts/build-image.sh and devcontainer.json.
 services:
   zephyr:
     image: glmoritz/zephyr-dev:4.5.0-dev-fbfc5f19-r1
-    container_name: zephyr
     # Same access as the devcontainer: serial ports and JTAG (/dev),
     # native_sim's zeth TAP interface (privileged).
     privileged: true

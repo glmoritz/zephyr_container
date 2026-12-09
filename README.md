@@ -17,7 +17,7 @@ machines can drift:
 ```sh
 git clone git@github.com:glmoritz/zephyr_container.git && cd zephyr_container
 docker compose pull && docker compose up -d   # or open the folder as a VS Code devcontainer
-docker exec zephyr bash -c 'cd /workspace && bash scripts/zephyr-project.sh build'
+docker compose exec -T zephyr bash -c 'bash scripts/zephyr-project.sh build'
 ```
 
 Products are separate repos cloned under `workspace/projects/` (see
