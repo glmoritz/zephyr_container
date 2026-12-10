@@ -79,7 +79,7 @@ must not appear in build/debug configs.
 There is exactly **one** toolchain image:
 `glmoritz/zephyr-dev:<tag>`, built by `scripts/build-image.sh` from
 `Dockerfile.moritz` and pulled from Docker Hub by every machine. It pins Zephyr
-(4.5.0-dev `fbfc5f19636`), applies `zephyr-patches/`, pins the Python
+(4.6.0-dev `41dcb539e`), applies `zephyr-patches/`, pins the Python
 packages (`zephyr-constraints.txt`), the SDK (1.0.1) and OpenOCD. The tag is
 written in three places that change together: `scripts/build-image.sh`,
 `.devcontainer/devcontainer.json`, `compose.yml`.

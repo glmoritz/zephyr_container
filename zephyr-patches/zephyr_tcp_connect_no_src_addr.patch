@@ -1,0 +1,78 @@
+PATCH: zephyr_tcp_connect_no_src_addr — fail connect() when no source address
+==============================================================================
+
+Written against: Zephyr 4.6.0-dev main @ 41dcb539e (2026-12-10); upstream main
+                 785a80703647 (2026-12-10) has the same code.
+Target platform: ESP32-S3 on Zephyr RTOS, WiFi STA, dual-stack, TCP/TLS sockets
+Application:     /workspace/projects/hello_eink  (LLSS e-ink client)
+
+SUMMARY
+-------
+net_tcp_connect() picks the connection's local address once, with
+net_if_ipv{4,6}_select_src_addr(), and stores it in conn->src even when that
+returns the unspecified address. For IPv6 that happens while the only global
+address is still tentative (DAD running): the connection is created with
+src "::". The SYN is built later and the IP layer gives it a real source
+(the address has finished DAD by then), so the server answers; but
+tcp_conn_search() compares the SYN-ACK's destination with conn->src ("::"),
+finds no connection, and tcp_recv() answers the SYN-ACK with a RST. Every
+retransmitted SYN gets the same treatment until the connect timeout
+(CONFIG_NET_SOCKETS_CONNECT_TIMEOUT, 10 s).
+
+Seen on hello_eink after a deep-sleep wake: with the DHCP lease kept across
+sleep, IPv4 binds ~100 ms after association, the client connects at once, and
+the first AAAA answer hits the window. Proven with gdb on hardware: at the
+first connect the global address was NET_ADDR_TENTATIVE and the selected
+source "::"; tcp_recv() reached net_tcp_reply_rst() for each SYN-ACK
+(addressed to the real global address); the next connect, after DAD, got the
+real source and connected. Reproduced in ~4 of 5 wakes.
+
+ROOT CAUSE / FIX
+----------------
+A connection without a source address cannot work. Fail the connect at once
+with -EADDRNOTAVAIL (as Linux does when no source address can be assigned),
+for IPv4 and IPv6 alike, instead of starting a handshake whose replies can
+never be matched. The caller then tries its next address or retries later.
+Verified on hardware with the application's DAD wait disabled: connect fails
+in 1 ms with errno 125 and the next attempt connects (was: 10 s timeout).
+The application also waits for DAD before declaring the network up
+(hello_eink wifi_prov.c, sta_ipv6_in_dad()); this patch covers any connect
+that still lands inside DAD, e.g. a router advertisement arriving late.
+
+--- 8< --- diff --- 8< ---
+diff --git a/subsys/net/ip/tcp.c b/subsys/net/ip/tcp.c
+index 026cbdacd..620688320 100644
+--- a/subsys/net/ip/tcp.c
++++ b/subsys/net/ip/tcp.c
+@@ -5505,6 +5505,14 @@ int net_tcp_connect(struct net_context *context,
+ 			ip4 = net_if_ipv4_select_src_addr(
+ 				net_context_get_iface(context),
+ 				&net_sin(remote_addr)->sin_addr);
++			if (net_ipv4_is_addr_unspecified(ip4)) {
++				/* No usable source address (yet): the SYN
++				 * would leave with one chosen later, and the
++				 * replies would never match this connection.
++				 */
++				ret = -EADDRNOTAVAIL;
++				goto out;
++			}
+ 			net_ipaddr_copy(&conn->src.sin.sin_addr, ip4);
+ 		} else {
+ 			net_ipaddr_copy(&conn->src.sin.sin_addr,
+@@ -5534,6 +5542,16 @@ int net_tcp_connect(struct net_context *context,
+ 			ip6 = net_if_ipv6_select_src_addr(
+ 				net_context_get_iface(context),
+ 				&net_sin6(remote_addr)->sin6_addr);
++			if (net_ipv6_is_addr_unspecified(ip6)) {
++				/* No usable source address yet, e.g. the
++				 * only global one is still tentative (DAD).
++				 * The SYN would leave with one chosen later,
++				 * and the SYN-ACKs would never match this
++				 * connection, which would time out.
++				 */
++				ret = -EADDRNOTAVAIL;
++				goto out;
++			}
+ 			net_ipaddr_copy(&conn->src.sin6.sin6_addr, ip6);
+ 		} else {
+ 			net_ipaddr_copy(&conn->src.sin6.sin6_addr,

@@ -22,7 +22,7 @@ docker compose exec -T zephyr bash -c 'bash scripts/zephyr-project.sh build'
 
 Products are separate repos cloned under `workspace/projects/` (see
 `workspace/CLAUDE.md`). The image is built only by `scripts/build-image.sh`
-(maintainer, then `--push`): Zephyr is pinned to 4.5.0-dev `fbfc5f19636` with
+(maintainer, then `--push`): Zephyr is pinned to 4.6.0-dev `41dcb539e` with
 our fixes from `zephyr-patches/`, the Python packages to
 `zephyr-constraints.txt`. Never patch or update the toolchain inside a running
 container; change those files, bump the tag (`scripts/build-image.sh`,

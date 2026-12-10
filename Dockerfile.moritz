@@ -8,13 +8,16 @@ ARG PASSWORD="zephyr"
 # compose.yml name it). Never fix the toolchain inside a running container:
 # change this file, bump IMAGE_TAG in scripts/build-image.sh, rebuild.
 #
-# Zephyr: 4.5.0-dev main @ fbfc5f19636 (2026-04) plus zephyr-patches/. Every
-# project (hello_eink 0.3.2 included) is verified on exactly this. Moving the
-# pin is a deliberate step: re-port the patches, rebuild every project, and
-# re-test on hardware. The v4.5.0 release (41d10b59) was tried as a pin and
-# does not build hello_eink's board (no esp32s3_wroom_n16r8.dtsi).
-ARG ZEPHYR_RTOS_VERSION=4.5.0-dev
-ARG ZEPHYR_RTOS_COMMIT=fbfc5f19636d07f214b3f573fa9b673a58e7e932
+# Zephyr: 4.6.0-dev main @ 41dcb539e (2026-12-10) plus zephyr-patches/.
+# Moved from fbfc5f19636 (2026-05-19) for the ARP fix baca7b1 (packets queued
+# behind ARP were sent to a garbage MAC; the first DNS queries of every boot
+# were lost). Moving the pin is a deliberate step: re-port the patches,
+# rebuild every project, and re-test on hardware. Boards on this pin include
+# <espressif/esp32s3/esp32s3.dtsi> and state their own flash and PSRAM size:
+# upstream 8094e61297 removed the per-module dtsi (esp32s3_wroom_n16r8.dtsi)
+# and the SOC_ESP32S3_<MODULE> symbols.
+ARG ZEPHYR_RTOS_VERSION=4.6.0-dev
+ARG ZEPHYR_RTOS_COMMIT=41dcb539e918ca648b61ce9949dec46ae97274e2
 # OpenOCD for Espressif, pinned (it was cloned at HEAD before).
 ARG OPENOCD_ESP32_COMMIT=f10eceff22fb8dcd3db69bf3ebc5c70602454af6
 ARG ZEPHYR_SDK_VERSION=1.0.1
@@ -118,12 +121,10 @@ ENV VIRTUAL_ENV=${VIRTUAL_ENV}
 RUN python3 -m venv ${VIRTUAL_ENV}
 ENV PATH="${VIRTUAL_ENV}/bin:$PATH"
 
-# Every pip install below is held to these exact versions.
-COPY zephyr-constraints.txt /opt/zephyr-constraints.txt
-ENV PIP_CONSTRAINT=/opt/zephyr-constraints.txt
-
-# Install west
-RUN python3 -m pip install --no-cache-dir west
+# Install west, at the version zephyr-constraints.txt pins. The constraints
+# file itself is copied in after the sources are fetched (see below), so that
+# changing a Python pin does not throw away the Zephyr and module layers.
+RUN python3 -m pip install --no-cache-dir west==1.5.0
 
 # Clean up stale packages
 RUN apt-get clean -y && \
@@ -151,31 +152,39 @@ EXPOSE 22
 # Set Zephyr environment variables
 ENV ZEPHYR_RTOS_VERSION=${ZEPHYR_RTOS_VERSION}
 
-# Clone Zephyr and check out the exact pinned revision.
-RUN cd /opt/toolchains && \
-    git clone https://github.com/zephyrproject-rtos/zephyr.git zephyr && \
-    cd zephyr && \
-    git checkout ${ZEPHYR_RTOS_COMMIT}
-
-# Our fixes to Zephyr, in name order. Applied to the working tree (not
-# committed) so the build banner names the upstream commit. A patch that no
-# longer applies fails the build.
-COPY zephyr-patches/ /opt/toolchains/zephyr-patches/
-RUN cd /opt/toolchains/zephyr && \
-    for p in /opt/toolchains/zephyr-patches/*.patch; do \
-        echo "Applying $(basename "$p")"; \
-        git apply --check "$p" && git apply "$p" || exit 1; \
-    done && \
-    git status --short
+# Zephyr at the exact pinned revision, without history (a full clone took
+# about an hour; nothing changes the toolchain inside a container).
+RUN mkdir -p /opt/toolchains/zephyr && cd /opt/toolchains/zephyr && \
+    git init -q && \
+    git remote add origin https://github.com/zephyrproject-rtos/zephyr.git && \
+    git fetch --depth=1 origin ${ZEPHYR_RTOS_COMMIT} && \
+    git checkout -q FETCH_HEAD && \
+    git log -1 --format='Zephyr %H %cs'
 
 WORKDIR /opt/toolchains
 RUN west init -l zephyr
 
 WORKDIR /opt/toolchains/zephyr
-RUN west update
+# Only the modules our targets need, at the manifest's revisions, without
+# history (a full fetch of all ~80 modules took hours; nothing changes the
+# toolchain inside a container, so history is never needed there).
+# Targets: x86 (native_sim: unit tests), Espressif (ESP32-S3, ESP32-C6),
+# Nordic, STM32 (BlackPill). Cortex-M takes its CMSIS core from cmsis_6.
+# Libraries the projects use: LVGL; mbedTLS + TF-PSA-Crypto; MCUboot (+zcbor);
+# picolibc (native_sim builds it from the module); LoRaMac-node and
+# LoRa Basics Modem (labsc_lora). A target or library not listed here does
+# not build: add its module to the filter, bump the tag, rebuild.
+RUN west config manifest.project-filter -- '-.*,+cmsis_6,+hal_espressif,+hal_nordic,+hal_stm32,+lvgl,+mbedtls,+tf-psa-crypto,+tf-psa-crypto-drivers,+mcuboot,+zcbor,+picolibc,+loramac-node,+lora-basics-modem' && \
+    west update --narrow -o=--depth=1 && \
+    west list -f '{name} {revision}'
 
-# Install Zephyr python deps
-RUN pip3 install -r /opt/toolchains/zephyr/scripts/requirements.txt
+# Every pip install from here on is held to these exact versions.
+COPY zephyr-constraints.txt /opt/zephyr-constraints.txt
+ENV PIP_CONSTRAINT=/opt/zephyr-constraints.txt
+
+# Install Zephyr python deps; west again, so its own dependencies (installed
+# before the constraints existed) come to the pinned versions too.
+RUN pip3 install west -r /opt/toolchains/zephyr/scripts/requirements.txt
 
 RUN west zephyr-export
 
@@ -295,6 +304,20 @@ RUN echo "source ${VIRTUAL_ENV}/bin/activate" >> /root/.bashrc && \
 RUN echo "export ZEPHYR_SDK_INSTALL_DIR=/root/zephyr-sdk-${ZEPHYR_SDK_VERSION}" >> /root/.bashrc
 RUN python3 -m pip install esptool
 #RUN west packages pip --install
+
+# Our fixes to Zephyr, in name order. Applied to the working tree (not
+# committed) so the build banner names the upstream commit. A patch that no
+# longer applies fails the build. Last on purpose: nothing above reads the
+# patched sources (manifest, requirements, SDK version and blobs are not
+# patched), so adding or changing a patch rebuilds only this layer instead of
+# fetching the modules, pip packages and SDK again.
+COPY zephyr-patches/ /opt/toolchains/zephyr-patches/
+RUN cd /opt/toolchains/zephyr && \
+    for p in /opt/toolchains/zephyr-patches/*.patch; do \
+        echo "Applying $(basename "$p")"; \
+        git apply --check "$p" && git apply "$p" || exit 1; \
+    done && \
+    git status --short
 
 # Custom entrypoint
 COPY scripts/entrypoint.sh /entrypoint.sh
