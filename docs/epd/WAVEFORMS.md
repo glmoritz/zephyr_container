@@ -320,3 +320,11 @@ under. Likely the same under-drive explains the faint ghost in test A.
    the last OTP load's — test 4 shows they matter.
 
 Restore the board after any of these tests: `epd floor 20`, `epd hold off`.
+
+**2026-12-11 — switched to the stock full for now.** The user judged the
+custom full "awful" in daily use. `CONFIG_LLSS_DISPLAY_USE_CUSTOM_FULL_LUT`
+now defaults to `n`: the full is the panel's own OTP waveform (0x22=0xF7:
+load the real temperature, OTP GC tables, display, power down). Known cost
+from the 2026-07-04 investigation: the OTP mode-1 full under-drives fine
+vertical detail (dithered regions wash out). The sweep plan above stays
+open for when the custom full comes back.
